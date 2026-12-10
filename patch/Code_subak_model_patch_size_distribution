@@ -1,0 +1,149 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+lattice = 50
+Tc = 0.91
+bc = 3.0
+burn_in_step = 5000
+realization = 2000
+
+def subak_simulation(L=lattice, q=4, a=1.0, b=bc, T=Tc, n_steps=burn_in_step+realization, burn_in=burn_in_step):
+    """Balinese subak irrigation model."""
+    phases = np.random.randint(0, q, size=(L, L))
+    S_ens = []
+
+    for step in range(n_steps):
+        for _ in range(L * L):
+            i, j = np.random.randint(0, L, 2)
+            old_phase = phases[i, j]
+            all_phase = np.arange(0, q)
+            other_phase = [x for x in all_phase if x != old_phase]
+            new_phase = np.random.choice(other_phase, 1)[0]
+
+            # Pest term (local ferromagnetic)
+            neighbors = [
+                phases[(i + 1) % L, j],
+                phases[(i - 1) % L, j],
+                phases[i, (j + 1) % L],
+                phases[i, (j - 1) % L]
+            ]
+            local_old = sum(s == old_phase for s in neighbors)
+            local_new = sum(s == new_phase for s in neighbors)
+            dE_pest = local_new - local_old
+
+            # Water term (global antiferromagnetic)
+            counts = np.bincount(phases.flatten(), minlength=q)
+            N = L * L
+            dE_water = counts[new_phase] / (N - 1.0) - counts[old_phase] / (N - 1.0)
+
+            # Combined energy change
+            dE = - a * dE_pest + b * dE_water
+
+            if dE <= 0 or np.random.random() < np.exp(-dE / T):
+                phases[i, j] = new_phase
+
+        if step > burn_in:
+            S, _, _ = patch_size(phases,L)
+            S_ens = S_ens + S
+    return S_ens,phases
+
+
+def patch_size(phases,L):
+    k = 4
+    Alist = np.ones((L*L, k), dtype=int) *(-1)
+    for jj in range(L):
+        for kk in range(L):
+            v = (kk * L) + jj
+            link = 0
+            if jj - 1 > -1:
+                vN = (kk * L) + (jj - 1)
+                Alist[v][link] = vN
+                link += 1
+            if jj + 1 < L:
+                vS = (kk * L) + (jj + 1)
+                Alist[v][link] = vS
+                link += 1
+            if kk + 1 < L:
+                vE = ((kk + 1) * L) + jj
+                Alist[v][link] = vE
+                link += 1
+            if kk - 1 > -1:
+                vW = ((kk - 1) * L) + jj
+                Alist[v][link] = vW
+                link += 1
+
+    degree = np.zeros((L*L), dtype=int)
+    for ii in range(L*L):
+        degree[ii] = np.sum(Alist[ii] != -1)
+
+    cluster = np.ones((L*L), dtype=int) * -1
+    Nc = 0
+    T = np.zeros(L*L, dtype=int)
+
+    for nn in range(L*L):
+        origin = nn
+        if cluster[origin] == -1:
+            crop = phases[origin % L, int(np.floor(origin/float(L)))]
+            if crop > -10:
+                cluster[origin] = Nc
+                T[Nc] = crop
+                queue = np.ones(L*L+1, dtype=int) * -1
+                queue[0] = origin
+                q = 0
+                uu = 0
+                while queue[uu] > -1 and uu < L*L:
+                    current = queue[uu]
+                    connected = Alist[current][0:degree[current]]
+                    for j in range(len(connected)):
+                        if (phases[connected[j] % L, int(np.floor(connected[j] / float(L)))]
+                                == crop and cluster[connected[j]] == -1):
+                            cluster[connected[j]] = Nc
+                            queue[q+1] = connected[j]
+                            q += 1
+                    uu += 1
+                Nc += 1
+    T = T[0:max(cluster)+1]
+    S = []
+    for cc in range(max(cluster)+1):
+        S.append(np.sum(np.array(cluster) == cc))
+    return S, T, cluster
+
+
+def Slope(S):
+    c = 3.0
+    power1 = 1.0
+    x_fit = c**np.arange(power1, 1+np.ceil(np.log(np.max(S)) / np.log(c)))
+    y_fit_cum = []
+    for sz in x_fit:
+        yi = [i for i in S if i >= sz]      # cumulative
+        y_fit_cum.append(len(yi))
+    y_fit_cum = np.array(y_fit_cum)
+
+    yad = y_fit_cum[:-1] - y_fit_cum[1:]
+    y_fit = np.hstack((yad,y_fit_cum[-1]))      # non-cumulative
+    bmin = 1
+    LL = np.sum(S >= x_fit[bmin-1])
+
+    alpha_hat = 1 + (np.log(1 + (1.0 / ((power1 - 1.0) - (np.log(x_fit[bmin - 1]) / np.log(c)) + (np.sum(y_fit[bmin - 1:]*(np.arange(len(y_fit))+1)[bmin - 1:]) / float(np.sum(y_fit[bmin - 1:])))))) / float(np.log(c)))
+    sigma = ((c**alpha_hat)-c)/float(((c**(0.5*(1 + alpha_hat)))*np.log(c)*np.sqrt(LL)))
+    alpha = alpha_hat - 1
+    return x_fit, y_fit, y_fit_cum, alpha, sigma, bmin, c
+
+
+S,spin = subak_simulation()
+x_fit, y_fit, y_fit_cum, alpha, sigma, bmin, c = Slope(S)
+
+fig = plt.figure(num=1, figsize=(6, 4.5), dpi=80, facecolor='w', edgecolor='k')
+ax = fig.add_subplot(111)
+plt.plot(x_fit, y_fit_cum/y_fit_cum[0], '^', fillstyle='none', color=plt.cm.tab20.colors[18])
+ax.set_xscale("log")
+ax.set_yscale("log")
+xx1 = np.arange(x_fit[0], x_fit[-1])
+yy1 = xx1 ** (-alpha) / (xx1[0] ** (-alpha))
+plt.plot(xx1, yy1, color='dodgerblue')
+la = r'$\hat{\alpha} = $' + str(np.round(alpha, 2))
+plt.text(0.35, 0.88, la, transform=ax.transAxes, fontsize=13)
+plt.ylabel('P(>s)',fontsize=13)
+plt.xlabel('S', fontsize=13)
+
+plt.show()
