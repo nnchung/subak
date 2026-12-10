@@ -1,0 +1,141 @@
+import numpy as np
+import copy
+
+################## Parameters ###################
+lattice = 20         # lattice size
+bc = 3.0             # parameter b
+Tc = 0.89            # temperature
+Nens = 20            # number of realizations
+
+
+def measure_relaxation_time(time_series):
+    """Measure tau from autocorrelation decay."""
+    x = time_series - np.mean(time_series)
+    autocorr = np.correlate(x, x, mode="full")
+    autocorr = autocorr[autocorr.size // 2:]
+    autocorr = autocorr / autocorr[0]
+
+    # Find 1/e crossing
+    tau = np.argmax(autocorr < np.exp(-1))
+    return tau
+
+
+def Correlation(spin0,Dcut):
+    N, M = np.shape(spin0)
+    ts = np.unique(spin0)
+    ns = len(ts)
+    spin = copy.copy(spin0)
+
+    Lstat = np.zeros(Dcut+1, dtype=float)
+    MI = np.zeros(Dcut+1, dtype=float)
+    Q = np.zeros((ns,ns,Dcut+1), dtype=float)
+    edge = np.arange(0.5,ns+0.5+1)
+    for D in range(Dcut+1):
+        for dx in range(D+1):
+            dy = D - dx
+            if dx == 0 and dy == 0:
+                s1 = np.ravel(spin)
+                s2 = np.ravel(spin)
+            elif dx == 0 and dy != 0:
+                s1 = np.ravel(spin[:,:-dy])
+                s2 = np.ravel(spin[:,dy:])
+            elif dx != 0 and dy == 0:
+                s1 = np.ravel(spin[:-dx,:])
+                s2 = np.ravel(spin[dx:,:])
+            else:
+                s1 = np.ravel(spin[:-dx,:-dy])
+                s2 = np.ravel(spin[dx:,dy:])
+            Hpp, xbinpp, ybinpp = np.histogram2d(s1, s2, bins=(edge,edge), range=[[0.5, ns+0.5], [0.5, ns+0.5]])
+
+            if dx != 0 and dy != 0:
+                s3 = np.ravel(spin[:-dx,dy:])
+                s4 = np.ravel(spin[dx:,:-dy])
+                Hpm, xbinpm, ybinpm = np.histogram2d(s3, s4, bins=(edge,edge), range=[[0.5, ns+0.5], [0.5, ns+0.5]])
+            else:
+                Hpm = np.zeros((ns,ns), dtype=float)
+            Q[:,:,D] += Hpp + Hpm
+
+    for dd in range(Dcut+1):
+        for adj1 in range(ns):
+            for adj2 in range(adj1+1,ns):
+                sym = (Q[adj1,adj2,dd] + Q[adj2,adj1,dd])/2.0
+                Q[adj1,adj2,dd] = sym
+                Q[adj2,adj1,dd] = sym
+        Lstat[dd] = np.sum(Q[:,:,dd])
+        P = Q[:,:,dd]/Lstat[dd]
+
+        mi = 0.0
+        for rr in range(ns):
+            for ss in range(ns):
+                Px = np.sum(P[rr,:])
+                Py = np.sum(P[ss,:])
+                if Px != 0 and Py != 0 and P[rr,ss] != 0:
+                    mi += P[rr,ss] * np.log2(P[rr,ss]/float(Px*Py))
+        MI[dd] = mi
+    if MI[0] <= 0.0:
+        print('here')
+        print(spin)
+    if MI[0] > 0.0:
+        MI = MI/MI[0]
+
+    R = np.arange(0,Dcut+1)
+    if np.sum(MI) > 0.0:
+        xi = np.sqrt(np.sum(R*R*MI)/np.sum(MI))
+    else:
+        xi = 0.0
+
+    return MI,Lstat,xi
+
+
+def subak_simulation(L=lattice, q=4, a=1.0, b=bc, T=Tc, n_steps=25000, burn_in=5000):
+    """Balinese subak irrigation model."""
+    phases = np.random.randint(0, q, size=(L, L))
+    order_parameter = []
+
+    for step in range(n_steps):
+        for _ in range(L * L):
+            i, j = np.random.randint(0, L, 2)
+            old_phase = phases[i, j]
+            all_phase = np.arange(0, q)
+            other_phase = [x for x in all_phase if x != old_phase]
+            new_phase = np.random.choice(other_phase, 1)[0]
+
+            # Pest term (local ferromagnetic)
+            neighbors = [
+                phases[(i + 1) % L, j],
+                phases[(i - 1) % L, j],
+                phases[i, (j + 1) % L],
+                phases[i, (j - 1) % L]
+            ]
+            local_old = sum(s == old_phase for s in neighbors)
+            local_new = sum(s == new_phase for s in neighbors)
+            dE_pest = local_new - local_old
+
+            # Water term (global antiferromagnetic)
+            counts = np.bincount(phases.flatten(), minlength=q)
+            N = L * L
+            dE_water = counts[new_phase] / (N - 1.0) - counts[old_phase] / (N - 1.0)
+
+            # Combined energy change
+            dE = - a * dE_pest + b * dE_water
+
+            if dE <= 0 or np.random.random() < np.exp(-dE / T):
+                phases[i, j] = new_phase
+
+        if step > burn_in:
+            _, _, xi = Correlation(phases, L)
+            order_parameter.append(xi)
+
+    return np.array(order_parameter)
+
+
+tau = []
+for ens in range(Nens):
+    print(ens)
+    time_series = subak_simulation()
+    tau.append(measure_relaxation_time(time_series))
+
+print('Average relaxation time:')
+print(np.mean(tau))
+print('Standard error:')
+print(np.std(tau) / np.sqrt(Nens))
